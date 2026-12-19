@@ -1,0 +1,530 @@
+diff --git a/SA/src/SA/cmd_sa_new.cpp b/SA/src/SA/cmd_sa_new.cpp
+index 3a23c90..003515e 100644
+--- a/SA/src/SA/cmd_sa_new.cpp
++++ b/SA/src/SA/cmd_sa_new.cpp
+@@ -1,11 +1,63 @@
+ #include "cmd_sa_new.h"
+ #include "util.h"
+ #include "cost.h"
++#include <algorithm>
++#include <cstdio>
++#include <cstdlib>
++#include <string>
+ 
+ // extern RandomNumGen  rnGen;
+ extern my_RandomNumGen Rand;
+ extern CostMgr* costMgr;
+ 
++namespace {
++
++class EditSchedule {
++public:
++    explicit EditSchedule(double best) : best_(best) {
++        static const bool seeded = [] {
++            if (const char* seed = std::getenv("EDA_SA_SEED"))
++                Rand.reset(std::strtoul(seed, nullptr, 10));
++            return true;
++        }();
++        (void)seeded;
++    }
++
++    int next() const {
++        // Consume the same draw as the original schedule in all modes.
++        const int original = 1 + (Rand() % 4);
++        if (mode_ == "single")
++            return 1;
++        if (mode_ == "adaptive")
++            return 1 << std::min(stale_ / 8, 3);
++        return original;
++    }
++
++    void record(int edits, double cost) {
++        if (cost < best_) {
++            best_ = cost;
++            stale_ = 0;
++        } else {
++            ++stale_;
++        }
++        if (trace_)
++            std::fprintf(stderr, "EDA_CMD_TRIAL %d %.9g\n", edits, cost);
++    }
++
++private:
++    static std::string mode() {
++        const char* value = std::getenv("EDA_CMD_EDITS");
++        return value ? value : "multiple";
++    }
++
++    const std::string mode_ = mode();
++    const bool trace_ = std::getenv("EDA_CMD_TRACE") != nullptr;
++    double best_;
++    int stale_ = 0;
++};
++
++} // namespace
++
+ INST2 get_inst2(){
+     int result = Rand() % 5; // number of action
+     return  static_cast<INST2>(result);
+@@ -353,11 +405,12 @@ vector<string> new_cmd_simulated_annealing(double& low_effort_best_cost, double&
+     float T_low = 0.5; // 0.5
+     float r = 0.85;
+     int iters = 40;
++    EditSchedule edit_schedule(init_cost);
+     while(T > T_low){
+         temp_action = cur_action;
+         pRecord = Abc_NtkDup(Abc_FrameReadNtk(abcMgr->get_Abc_Frame_t()));
+ 
+-        int round = 1 + (Rand() % 4);
++        int round = edit_schedule.next();
+         for (int j = 0; j < round; j++) {
+             revise_cur_actions(cur_action);
+         }
+@@ -379,6 +432,7 @@ vector<string> new_cmd_simulated_annealing(double& low_effort_best_cost, double&
+         }
+         // cout << "action: " << act << endl;
+         double after_cost = costMgr->cost_cal(0);
++        edit_schedule.record(round, after_cost);
+         // std::cout << "cost (orig/after): " << orig_cost << " " << after_cost << "\n"; 
+         double diff = cost_diff(orig_cost, after_cost, init_cost);
+         // std::cout << "cost prob:" << exp(-diff / T)  << "\n"; 
+@@ -626,11 +680,12 @@ vector<string> new_cmd_simulated_annealing_using_turtle(double& low_effort_best_
+     float T_low = 0.5; // 0.5
+     float r = 0.85;
+     int iters = 40;
++    EditSchedule edit_schedule(init_cost);
+     while(T > T_low){
+         temp_action = cur_action;
+         pRecord = Abc_NtkDup(Abc_FrameReadNtk(abcMgr->get_Abc_Frame_t()));
+         
+-        int round = 1 + (Rand() % 4);
++        int round = edit_schedule.next();
+         for (int j = 0; j < round; j++) {
+             revise_cur_actions(cur_action);
+         }
+@@ -650,6 +705,7 @@ vector<string> new_cmd_simulated_annealing_using_turtle(double& low_effort_best_
+         }
+         // cout << "action: " << act << endl;
+         double after_cost = costMgr->cost_cal_use_turtle(0, 0);
++        edit_schedule.record(round, after_cost);
+         double diff = cost_diff(orig_cost, after_cost, init_cost);
+         // std::cout << "cost prob:" << exp(-diff / T)  << "\n"; 
+         double rand = (double(Rand() / double(INT32_MAX))) / 2;
+@@ -688,4 +744,4 @@ vector<string> new_cmd_simulated_annealing_using_turtle(double& low_effort_best_
+         else if(r>=0.85) r -= 0.01;
+     }
+     return best_action;
+-}
+\ No newline at end of file
++}
+diff --git a/SA/src/cost/cost.cpp b/SA/src/cost/cost.cpp
+index a087b4b..3e61559 100644
+--- a/SA/src/cost/cost.cpp
++++ b/SA/src/cost/cost.cpp
+@@ -352,15 +352,25 @@ void CostMgr::gate_sizing_using_pre_compute_fast_gate(map<string, pair<string, d
+ 
+ 
+ double CostMgr::cost_cal(bool use_output) {
++    return cost_cal(use_output, false);
++}
++
++double CostMgr::cost_cal(bool use_output, bool require_fresh_mapping) {
+     abccmd("backup");
+-    abccmd("&get -n");
++    if (abccmd("&get -n") && require_fresh_mapping) {
++        abccmd("restore");
++        return __FLT_MAX__;
++    }
+     
+     // abccmd("&dch -f");
+     string act = "&dch ";
+     act += pDch ? "-p " : "";
+     act += fDch ? "-f " : "";
+     // cout << act << endl;
+-    abccmd(act);
++    if (abccmd(act) && require_fresh_mapping) {
++        abccmd("restore");
++        return __FLT_MAX__;
++    }
+ 
+     // abccmd("&nf -p -a -F 10 -A 10 -E 100 -Q 100 -C 32 -R 1000");
+     act = "&nf ";
+@@ -373,21 +383,30 @@ double CostMgr::cost_cal(bool use_output) {
+     // cout << act << endl;
+     if (setjmp(jump_buffer) == 0) {
+         std::signal(SIGABRT, signalHandler);
+-        abccmd(act);
++        if (abccmd(act) && require_fresh_mapping) {
++            abccmd("restore");
++            return __FLT_MAX__;
++        }
+     }
+     else {
+         abccmd("restore");
+         return __FLT_MAX__;
+     }
+ 
+-    abccmd("&put");
++    if (abccmd("&put") && require_fresh_mapping) {
++        abccmd("restore");
++        return __FLT_MAX__;
++    }
+     act = "mfs3 -e ";
+     act += aMfs3 ? "-a " : "";
+     act += "-I 4 -O 2";
+     // cout << act << endl;
+     if (setjmp(jump_buffer) == 0) {
+         std::signal(SIGABRT, signalHandler);
+-        abccmd(act);
++        if (abccmd(act) && require_fresh_mapping) {
++            abccmd("restore");
++            return __FLT_MAX__;
++        }
+     }
+     else {
+         abccmd("restore");
+@@ -415,7 +434,10 @@ double CostMgr::cost_cal(bool use_output) {
+         verilog_file = _temp_file;
+     }
+     write_verilog += verilog_file;
+-    abccmd(write_verilog);
++    if (abccmd(write_verilog) && require_fresh_mapping) {
++        abccmd("restore");
++        return __FLT_MAX__;
++    }
+     abccmd("restore");
+     // Abc_replace_super(verilog_file);
+     string args = "-library " + _lib_file + " -netlist " + verilog_file + " -output temp.out";
+@@ -455,6 +477,10 @@ double CostMgr::cost_cal_use_map(bool use_output, bool buf_flag) {
+ }
+ 
+ double CostMgr::cost_cal_use_turtle(bool use_output, bool use_temp_lib) {
++    return cost_cal_use_turtle(use_output, use_temp_lib, false);
++}
++
++double CostMgr::cost_cal_use_turtle(bool use_output, bool use_temp_lib, bool require_fresh_mapping) {
+     abccmd("backup");
+     abccmd("strash");
+     abccmd("write_aiger temp.aig");
+@@ -473,11 +499,20 @@ double CostMgr::cost_cal_use_turtle(bool use_output, bool use_temp_lib) {
+         command = "./test " + verilog_file + " ./contest.genlib ./contest.super"; 
+ 
+     command += has_timing ? " has_timing" : " has_no_timing";
++    if (require_fresh_mapping)
++        std::remove(verilog_file.c_str());
+     int result = system(command.c_str());
++    if (require_fresh_mapping && (result != 0 || !std::filesystem::is_regular_file(verilog_file))) {
++        abccmd("restore");
++        return __FLT_MAX__;
++    }
+ 
+     string read_file = "read -m ";
+     read_file += verilog_file;
+-    abccmd(read_file);
++    if (abccmd(read_file) && require_fresh_mapping) {
++        abccmd("restore");
++        return __FLT_MAX__;
++    }
+     string write_file = "write_verilog ";
+     write_file += verilog_file;
+     if (_not_penalty) {
+@@ -490,14 +525,17 @@ double CostMgr::cost_cal_use_turtle(bool use_output, bool use_temp_lib) {
+     if (_add_const) {
+         add_const_on_pi();
+     }
+-    abccmd(write_file);
++    if (abccmd(write_file) && require_fresh_mapping) {
++        abccmd("restore");
++        return __FLT_MAX__;
++    }
+ 
+     abccmd("restore");
+ 
+     string args = "-library " + _lib_file + " -netlist " + verilog_file + " -output temp.out";
+     string output = exec(_cost_exe, args);
+     float temp = extractCost(output);
+-    if (temp == 0) return 10000;
++    if (temp == 0) return require_fresh_mapping ? __FLT_MAX__ : 10000;
+     return temp;
+ }
+ 
+diff --git a/SA/src/cost/cost.h b/SA/src/cost/cost.h
+index f493a2d..8eb8acc 100644
+--- a/SA/src/cost/cost.h
++++ b/SA/src/cost/cost.h
+@@ -35,8 +35,10 @@ public:
+     }
+     ~CostMgr() {}
+     double cost_cal(bool use_output);
++    double cost_cal(bool use_output, bool require_fresh_mapping);
+     double cost_cal_use_map(bool use_output, bool buf_flag);
+     double cost_cal_use_turtle(bool use_output, bool use_temp_lib);
++    double cost_cal_use_turtle(bool use_output, bool use_temp_lib, bool require_fresh_mapping);
+     double cost_cal_use_turtle_high_effort(bool use_output, bool use_temp_lib);
+     double cost_cal_high_effort(bool use_output);
+     void set_module_name(string module_name) { _module_name = module_name; }
+diff --git a/SA/src/main/main.cpp b/SA/src/main/main.cpp
+index acd8aaf..193fa30 100644
+--- a/SA/src/main/main.cpp
++++ b/SA/src/main/main.cpp
+@@ -14,6 +14,7 @@
+ #include "cost.h"
+ #include "dc.h"
+ #include <chrono>
++#include <cstdlib>
+ #include "lib_greedy.h"
+ #include "gradient.h"
+ #include "gvAbcSuper.h"
+@@ -23,6 +24,7 @@
+ #include "abc_util.h"
+ #include "cmd_init_greedy.h"
+ #include "init_cmd_sa.h"
++#include "search_experiments.h"
+ 
+ 
+ 
+@@ -615,6 +617,18 @@ void script_exe(const string& write_verilog, const string& library, const string
+ }
+ 
+ int main(int argc, char** argv) {
++    const int library_sa_rounds = std::getenv("EDA_SKIP_LIBRARY_SA") ? 0 : 2;
++    const bool use_library_tpe = std::getenv("EDA_SA_LIBRARY_TPE") != nullptr;
++    const bool trace_rounds = std::getenv("EDA_SA_ROUND_TRACE") != nullptr;
++    const char* prefix_env = std::getenv("EDA_SA_RESTART_PREFIX");
++    const string prefix_mode = prefix_env ? prefix_env : "";
++    const bool generated_restart = prefix_mode == "generated";
++    const bool prefix_restart = generated_restart || prefix_mode == "fixed";
++    const char* end_seconds = std::getenv("EDA_SA_END_SECONDS");
++    const double end_time = end_seconds ? std::stod(end_seconds) : 10600.0;
++    const char* initial_blif = std::getenv("EDA_SA_OPENING_BLIF");
++    const char* switch_seconds = std::getenv("EDA_SA_TURTLE_SECONDS");
++    const double turtle_start = switch_seconds ? std::stod(switch_seconds) : 7000.0;
+     myUsage.reset();
+     pid_t pid = getpid(); // 獲取當前進程的 PID
+     std::cout << "Process ID (PID): " << pid << std::endl;
+@@ -704,6 +718,11 @@ int main(int argc, char** argv) {
+     
+     abccmd(read_design);
+     write_module_inform();
++    const string opening_read = initial_blif ? string("read_blif ") + initial_blif : read_design;
++    if (initial_blif) {
++        read_design = opening_read;
++        if (abccmd(read_design)) return 1;
++    }
+ 
+     //// check add buf ////
+     abccmd("st");
+@@ -908,8 +927,8 @@ int main(int argc, char** argv) {
+     while(true) {
+         auto current_time = std::chrono::steady_clock::now();
+         std::chrono::duration<double> elapsed_seconds = current_time - start;
+-        if (elapsed_seconds.count() > 10600) break;
+-        else if (elapsed_seconds.count() >= 7000) {
++        if (elapsed_seconds.count() > end_time) break;
++        else if (elapsed_seconds.count() >= turtle_start) {
+         // else if (!consider_timing) {
+             if (mode == 0) {
+                 check_best = best_cost;
+@@ -925,8 +944,7 @@ int main(int argc, char** argv) {
+                     read_design = "read deepsyn.blif";
+                 }
+                 else {
+-                    read_design = "read ";
+-                    read_design += netlist;
++                    read_design = opening_read;
+                 }
+                 abccmd("super -I 4 -L 2 ./contest.genlib");
+                 if (buf_flag) {
+@@ -982,35 +1000,42 @@ int main(int argc, char** argv) {
+         }
+ 
+         if (mode == 0 && abc_no_change > 2) {
+-            // cout << "no progress, try to jump local minimum" << endl;
+-            abccmd(read_design);
+-            // ACTION2 action2 = get_action2();
+-            // string act = get_command(action2);
+-            // // cout << act << endl;
+-            // if (buf_flag) {
+-            //     abccmd("st");
+-            //     abccmd("backup");
+-            //     if (abccmd(act)) {
+-            //         abccmd("restore");
+-            //     }
+-            // }
+-            // else {
+-            //     abccmd("&get -n; &deepsyn -J 10; &put");
+-            // }
+-            // abccmd("&get -n; &deepsyn -T 60; &put");
+-            int seed = Rand() % 100;
+-            string action = "&get -n; &deepsyn -dv -J 10 -S " + to_string(seed) + "; &put";
+-            // string action = "&get -n; &deepsyn -dv -J 3 -S " + to_string(seed) + "; &put";
+-            // cout << action << endl;
+-            abccmd(action);
+-            // cout << "out of deepsyn" << endl;
+-            abccmd("write_blif temp_struct.blif");
+-            low_effort_best_cost = costMgr->cost_cal(0);
+-            high_effort_best_cost = low_effort_best_cost;
+-            cur_action = init_cmd_simulated_annealing(low_effort_best_cost, best_cost, buf_flag, gate_cost_dic);
+-
+-            // cout << low_effort_best_cost << endl;
+-            read_design = "read temp_struct.blif";
++            const bool restarted = prefix_restart && restart_with_prefix(
++                generated_restart, false, buf_flag, opening_read, read_design, cur_action,
++                best_actions, low_effort_best_cost, high_effort_best_cost, best_cost, gate_cost_dic);
++            if (restarted) {
++                abc_no_change = 0;
++            } else {
++                // cout << "no progress, try to jump local minimum" << endl;
++                abccmd(read_design);
++                // ACTION2 action2 = get_action2();
++                // string act = get_command(action2);
++                // // cout << act << endl;
++                // if (buf_flag) {
++                //     abccmd("st");
++                //     abccmd("backup");
++                //     if (abccmd(act)) {
++                //         abccmd("restore");
++                //     }
++                // }
++                // else {
++                //     abccmd("&get -n; &deepsyn -J 10; &put");
++                // }
++                // abccmd("&get -n; &deepsyn -T 60; &put");
++                int seed = Rand() % 100;
++                string action = "&get -n; &deepsyn -dv -J 10 -S " + to_string(seed) + "; &put";
++                // string action = "&get -n; &deepsyn -dv -J 3 -S " + to_string(seed) + "; &put";
++                // cout << action << endl;
++                abccmd(action);
++                // cout << "out of deepsyn" << endl;
++                abccmd("write_blif temp_struct.blif");
++                low_effort_best_cost = costMgr->cost_cal(0);
++                high_effort_best_cost = low_effort_best_cost;
++                cur_action = init_cmd_simulated_annealing(low_effort_best_cost, best_cost, buf_flag, gate_cost_dic);
++
++                // cout << low_effort_best_cost << endl;
++                read_design = "read temp_struct.blif";
++            }
+         }
+ 
+         if (mode == 1 && turtle_no_change > 2) {
+@@ -1024,33 +1049,43 @@ int main(int argc, char** argv) {
+             else {
+                 abccmd("read ./contest.genlib");
+                 mioMgr = new MioMgr;
+-            } 
+-            // ACTION2 action2 = get_action2();
+-            // string act = get_command(action2);
+-            // // cout << act << endl;
+-            // cout << "no progress, try to jump local minimum" << endl;
+-            // if (buf_flag) {
+-            //     abccmd("st");
+-            //     abccmd("backup");
+-            //     if (abccmd(act)) {
+-            //         abccmd("restore");
+-            //     }
+-            // }
+-            // else {
+-            //     abccmd("&get -n; &deepsyn -J 10; &put");
+-            // }
+-            int seed = Rand() % 100;
+-            string action = "&get -n; &deepsyn -dv -J 10 -S " + to_string(seed) + "; &put";
+-            // string action = "&get -n; &deepsyn -dv -J 3 -S " + to_string(seed) + "; &put";
+-            // cout << action << endl;
+-            abccmd(action);
+-            // cout << "out of deepsyn" << endl;
+-            abccmd("write_blif temp_struct.blif");
+-            turtle_low_effort_best_cost = costMgr->cost_cal_use_turtle(0,0);
+-            turtle_high_effort_best_cost = turtle_low_effort_best_cost;
+-            // cout << turtle_low_effort_best_cost << endl;
+-            cur_action = init_cmd_simulated_annealing_using_turtle(turtle_low_effort_best_cost, best_cost, buf_flag, gate_cost_dic);
+-            read_design = "read temp_struct.blif";
++            }
++            const bool restarted = prefix_restart && restart_with_prefix(
++                generated_restart, true, buf_flag, opening_read, read_design, cur_action,
++                best_actions, turtle_low_effort_best_cost, turtle_high_effort_best_cost,
++                best_cost, gate_cost_dic);
++            if (restarted) {
++                turtle_no_change = 0;
++            } else {
++                if (prefix_restart)
++                    abccmd(read_design);
++                // ACTION2 action2 = get_action2();
++                // string act = get_command(action2);
++                // // cout << act << endl;
++                // cout << "no progress, try to jump local minimum" << endl;
++                // if (buf_flag) {
++                //     abccmd("st");
++                //     abccmd("backup");
++                //     if (abccmd(act)) {
++                //         abccmd("restore");
++                //     }
++                // }
++                // else {
++                //     abccmd("&get -n; &deepsyn -J 10; &put");
++                // }
++                int seed = Rand() % 100;
++                string action = "&get -n; &deepsyn -dv -J 10 -S " + to_string(seed) + "; &put";
++                // string action = "&get -n; &deepsyn -dv -J 3 -S " + to_string(seed) + "; &put";
++                // cout << action << endl;
++                abccmd(action);
++                // cout << "out of deepsyn" << endl;
++                abccmd("write_blif temp_struct.blif");
++                turtle_low_effort_best_cost = costMgr->cost_cal_use_turtle(0,0);
++                turtle_high_effort_best_cost = turtle_low_effort_best_cost;
++                // cout << turtle_low_effort_best_cost << endl;
++                cur_action = init_cmd_simulated_annealing_using_turtle(turtle_low_effort_best_cost, best_cost, buf_flag, gate_cost_dic);
++                read_design = "read temp_struct.blif";
++            }
+         }
+ 
+         record = low_effort_best_cost;
+@@ -1091,9 +1126,12 @@ int main(int argc, char** argv) {
+             ///////////////////////
+ 
+             ///// lib_SA //////
+-            for (int i = 0; i < 2; i++) {
++            for (int i = 0; i < library_sa_rounds; i++) {
+                 // cout << "i: " << i << endl;
+-                lib_simulated_annealing(record, best_cost, gate_cost_dic, gate_timing_dic, buf_flag);
++                if (use_library_tpe)
++                    library_tpe(false, buf_flag, record, best_cost, gate_cost_dic, gate_timing_dic);
++                else
++                    lib_simulated_annealing(record, best_cost, gate_cost_dic, gate_timing_dic, buf_flag);
+ 
+                 if (low_effort_best_cost > record) {
+                     low_effort_best_cost = record;
+@@ -1191,9 +1229,12 @@ int main(int argc, char** argv) {
+             ///////////////////////
+ 
+             ///// lib_SA using turtle //////
+-            for (int i = 0; i < 2; i++) {
++            for (int i = 0; i < library_sa_rounds; i++) {
+                 // cout << "i: " << i << endl;
+-                lib_simulated_annealing_using_turtle(record2, best_cost, gate_cost_dic, gate_timing_dic, buf_flag);
++                if (use_library_tpe)
++                    library_tpe(true, buf_flag, record2, best_cost, gate_cost_dic, gate_timing_dic);
++                else
++                    lib_simulated_annealing_using_turtle(record2, best_cost, gate_cost_dic, gate_timing_dic, buf_flag);
+ 
+                 if (turtle_low_effort_best_cost > record2) {
+                     turtle_low_effort_best_cost = record2;
+@@ -1381,7 +1422,7 @@ int main(int argc, char** argv) {
+         // cout << "expect time: " << (elapsed_seconds2 + duration2).count() << endl;
+ 
+         
+-        if (mode == 0 && (elapsed_seconds2 + duration2).count() < 7000) {
++        if (mode == 0 && (elapsed_seconds2 + duration2).count() < turtle_start) {
+             abccmd(read_design);
+             for (int i = 0; i < best_actions.size(); i++) {
+                 abccmd(best_actions[i]);
+@@ -1438,6 +1479,10 @@ int main(int argc, char** argv) {
+         auto one_run_end_time = std::chrono::steady_clock::now();
+         std::chrono::duration<double> duration = one_run_end_time - current_time;
+         one_round_time = duration.count();
++        if (trace_rounds) {
++            const std::chrono::duration<double> elapsed = one_run_end_time - start;
++            std::fprintf(stderr, "EDA_ROUND %d %.3f %.9g\n", mode, elapsed.count(), best_cost);
++        }
+         // cout << one_round_time << endl;
+     }
+ 

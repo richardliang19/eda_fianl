@@ -1,0 +1,10 @@
+GATE zero    0 Y=CONST0;
+GATE one     0 Y=CONST1;
+GATE G_buf   1 Y=A;          PIN * NONINV 1 999 1 0 1 0
+GATE G_not   1 Y=!A;         PIN * INV    1 999 1 0 1 0
+GATE G_nand  2 Y=!(A*B);     PIN * INV    1 999 1 0 1 0
+GATE G_nor   2 Y=!(A+B);     PIN * INV    1 999 1 0 1 0
+GATE G_and   3 Y=A*B;        PIN * NONINV 1 999 1.2 0 1.2 0
+GATE G_or    3 Y=A+B;        PIN * NONINV 1 999 1.2 0 1.2 0
+GATE G_xor   5 Y=A*!B+!A*B;  PIN * UNKNOWN 1 999 1.5 0 1.5 0
+GATE G_xnor  5 Y=A*B+!A*!B;  PIN * UNKNOWN 1 999 1.5 0 1.5 0
