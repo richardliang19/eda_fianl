@@ -20,7 +20,7 @@ ICCAD 2024 Problem A 的研究版程式。輸入一份設計、元件庫和黑�
 
 需要 Linux x86-64、Git、Bash、curl、GNU Make、GCC/G++ 11 或相容的 C++17 編譯器、zlib 開發標頭及 Python 3.9 以上。請使用不含空格的專案路徑。建置會下載固定版本的 SA、ABC 與 nlohmann/json 3.11.3，並檢查 JSON 標頭的 SHA-256。上游 SA 包含執行 mockturtle 映射所需的 `SA/test`。
 
-在 repo 根目錄執行以下命令。將兩個範例路徑改成你已有的官方題目檔案和組員專案根目錄。這兩份資料沒有放在此 repo。
+在 repo 根目錄執行以下命令。請將範例路徑換成官方 release 目錄。組員的程式和模型已收錄在 team 目錄。
 
 ```bash
 python3 -m venv .venv
@@ -28,7 +28,6 @@ source .venv/bin/activate
 python3 -m pip install numpy==1.26.4
 mkdir -p release
 ln -s /path/to/official-release release/release
-ln -s /path/to/team-project team
 JOBS=4 bash build.sh
 ```
 
@@ -59,3 +58,16 @@ done
 此入口沿用配對實驗的時間計算。SA 在剩餘 60 秒或總預算的 20%（取較小者）時保存網表，並繼續完成對照組。定案版從保存的網表執行 Group Phase 和最多 30 秒的 Buffer Deletion。兩者共用同一段前期搜尋。定案版的 `elapsed` 只計入保存前的搜尋與該版本的精修，驗證和對照組後段另計，因此執行整個實驗的牆鐘時間可能超過 `--seconds`。正式比較前要確認 `AdaptivePhase/result.json` 的 `over_budget`、最終結果的 `late` 皆為 false。
 
 官方題組涵蓋 design 1–6、estimator 1–8，每題使用 seed 0、1、2。逐題表使用三次有效結果中的最低 cost。Score = 100 × beta-test top-1 cost / 本方法最低 cost。超過 100 表示優於該題的 beta-test 最佳公開值。
+
+## 組員的 Joint Search
+
+[組員專案](https://github.com/Alex-Hsu71/115-1-EDA-final) 的執行入口、fpopt 原始碼和起點選擇模型已收錄於 team/。保留組員的 -submit 設定，在 AIG、mapping 與 gate 層選擇修改。此入口和上面的多起點 SA 各自執行。多起點 SA 最後使用組員的 buffer deletion。
+
+完成上述建置後可另跑 design 2 搭配 estimator 4。下列套件版本用於短時間展示，selector.pkl 的 StandardScaler 是以 scikit-learn 1.9.1 儲存，在 1.6.1 載入會有版本警告。建議在相同版本下重現模型結果。
+
+```bash
+python3 -m pip install scikit-learn==1.6.1
+bash joint.sh 150
+```
+
+程式在 runs/joint-* 下輸出 best.v 和 trace.json。時間參數含 120 秒預留，150 秒設定約留 30 秒進行短搜尋。此入口使用編譯好的 ABC fork，原組員實驗的 ABC 版本可能不同。
